@@ -33,6 +33,15 @@ let visionClassifierPromise = null;
 let RawImageClass = null;
 
 async function getVisionClassifier() {
+  if (process.env.DISABLE_LOCAL_CLIP === 'true') {
+    return null;
+  }
+  if (process.env.RENDER === 'true' && process.env.ENABLE_LOCAL_CLIP !== 'true') {
+    console.log(
+      '[Visual AI] Render environment detected: skipping local CLIP ONNX to stay within 512MB RAM. Set GEMINI_API_KEY for Cloud Vision AI or ENABLE_LOCAL_CLIP=true on 2GB+ instances.'
+    );
+    return null;
+  }
   if (visionClassifierPromise) return visionClassifierPromise;
 
   visionClassifierPromise = (async () => {
@@ -293,22 +302,28 @@ async function analyzeImageAuthenticity({ liveImage, imageMeta = {} }) {
     }
   }
 
-  if (fakeScore === null) {
-    // Fallback if neural model failed to load
-    fakeScore = forensicHardFake ? 92 : Math.min(98, 15 + forensicPenalty);
-    if (!forensicHardFake) {
-      reasons.push('Neural model unavailable; evaluated via pixel forensics & capture metadata');
-    }
-  } else if (forensicHardFake) {
-    fakeScore = Math.max(fakeScore, 92);
-  }
+  const clipUsed = fakeScore !== null;
 
-  // 5. Optional Gemini Vision integration (image-only)
+  // 5. Optional Gemini Vision integration (image-only, 0 MB local RAM)
   const base64Data = liveImage.split(',')[1];
   const visionResult = await evaluateWithGeminiVision(mimeType, base64Data);
   if (visionResult) {
-    fakeScore = Math.round(fakeScore * 0.4 + visionResult.fakeProbability * 0.6);
-    reasons.push(...visionResult.reasons.map((r) => `Gemini Vision: ${r}`));
+    if (clipUsed) {
+      fakeScore = Math.round(fakeScore * 0.4 + visionResult.fakeProbability * 0.6);
+    } else {
+      fakeScore = visionResult.fakeProbability + forensicPenalty;
+    }
+    reasons.unshift(...visionResult.reasons.map((r) => `Gemini Vision: ${r}`));
+  }
+
+  if (fakeScore === null) {
+    // Fallback if neither local CLIP nor Gemini Vision is active
+    fakeScore = forensicHardFake ? 92 : Math.min(98, 15 + forensicPenalty);
+    if (!forensicHardFake) {
+      reasons.push('Neural vision model disabled/unavailable; evaluated via pixel forensics & capture metadata');
+    }
+  } else if (forensicHardFake) {
+    fakeScore = Math.max(fakeScore, 92);
   }
 
   const fakeProbability = Math.max(2, Math.min(99, Math.round(fakeScore)));
