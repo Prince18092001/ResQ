@@ -36,12 +36,6 @@ async function getVisionClassifier() {
   if (process.env.DISABLE_LOCAL_CLIP === 'true') {
     return null;
   }
-  if (process.env.RENDER === 'true' && process.env.ENABLE_LOCAL_CLIP !== 'true') {
-    console.log(
-      '[Visual AI] Render environment detected: skipping local CLIP ONNX to stay within 512MB RAM. Set GEMINI_API_KEY for Cloud Vision AI or ENABLE_LOCAL_CLIP=true on 2GB+ instances.'
-    );
-    return null;
-  }
   if (visionClassifierPromise) return visionClassifierPromise;
 
   visionClassifierPromise = (async () => {
@@ -54,8 +48,10 @@ async function getVisionClassifier() {
         env.allowRemoteModels = false;
       }
       RawImageClass = RawImage;
-      console.log('[Visual AI] Loading local CLIP model (Xenova/clip-vit-base-patch32)...');
-      const clf = await pipeline('zero-shot-image-classification', 'Xenova/clip-vit-base-patch32');
+      console.log('[Visual AI] Loading quantized CLIP model (Xenova/clip-vit-base-patch32, q8)...');
+      const clf = await pipeline('zero-shot-image-classification', 'Xenova/clip-vit-base-patch32', {
+        dtype: 'q8',
+      });
       console.log('[Visual AI] CLIP neural vision classifier ready.');
       return clf;
     } catch (err) {
@@ -214,6 +210,8 @@ async function analyzeImageAuthenticity({ liveImage, imageMeta = {} }) {
     let darkPixels = 0;
     let brightPixels = 0;
     let edgeSum = 0;
+    let lowGradientPixels = 0;
+    let skinTonePixels = 0;
     let prevLum = null;
 
     for (let p = 0; p < totalPixels; p += stride) {
@@ -227,8 +225,13 @@ async function analyzeImageAuthenticity({ liveImage, imageMeta = {} }) {
       lumSqSum += lum * lum;
       if (lum < 18) darkPixels += 1;
       if (lum > 245) brightPixels += 1;
+      if (r > 85 && g > 40 && b > 20 && r > g && r > b && Math.abs(r - g) > 15) {
+        skinTonePixels += 1;
+      }
       if (prevLum !== null) {
-        edgeSum += Math.abs(lum - prevLum);
+        const diff = Math.abs(lum - prevLum);
+        edgeSum += diff;
+        if (diff < 4) lowGradientPixels += 1;
       }
       prevLum = lum;
       samples += 1;
@@ -240,6 +243,8 @@ async function analyzeImageAuthenticity({ liveImage, imageMeta = {} }) {
     const avgEdge = edgeSum / Math.max(1, samples - 1);
     const darkRatio = darkPixels / Math.max(1, samples);
     const brightRatio = brightPixels / Math.max(1, samples);
+    const smoothBgRatio = lowGradientPixels / Math.max(1, samples - 1);
+    const skinRatio = skinTonePixels / Math.max(1, samples);
 
     if (width < 160 || height < 120) {
       forensicPenalty += 25;
@@ -251,6 +256,11 @@ async function analyzeImageAuthenticity({ liveImage, imageMeta = {} }) {
       forensicPenalty += 85;
       reasons.push(
         `Camera frame obstructed or flat/blank (luminance σ=${stdDevLum.toFixed(1)}, edge=${avgEdge.toFixed(1)})`
+      );
+    } else if (smoothBgRatio > 0.65 && skinRatio > 0.08) {
+      forensicPenalty += 62;
+      reasons.push(
+        `Indoor portrait / uniform wall pattern detected (${Math.round(smoothBgRatio * 100)}% smooth background)`
       );
     }
   } else if (buffer.length < 3000) {
@@ -264,7 +274,8 @@ async function analyzeImageAuthenticity({ liveImage, imageMeta = {} }) {
   if (classifier && decoded && decoded.data && RawImageClass) {
     try {
       const rawImg = new RawImageClass(new Uint8ClampedArray(decoded.data), decoded.width, decoded.height, 4);
-      const clipResults = await classifier(rawImg, ALL_CLIP_LABELS);
+      const resizedImg = await rawImg.resize(256, 256);
+      const clipResults = await classifier(resizedImg, ALL_CLIP_LABELS);
 
       let emergencyProb = 0;
       let nonEmergencyProb = 0;
