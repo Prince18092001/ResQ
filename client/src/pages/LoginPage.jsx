@@ -36,7 +36,10 @@ export default function LoginPage() {
       }
       navigate('/user');
     } catch (err) {
-      setUserError(err.response?.data?.message || 'Authentication failed');
+      setUserError(
+        err.response?.data?.message ||
+          (err.response?.status ? `Authentication failed (HTTP ${err.response.status})` : `Network error: ${err.message}`)
+      );
     } finally {
       setUserLoading(false);
     }
@@ -50,7 +53,10 @@ export default function LoginPage() {
       await login(adminForm.email, adminForm.password, 'admin');
       navigate('/admin');
     } catch (err) {
-      setAdminError(err.response?.data?.message || 'Admin sign-in failed');
+      setAdminError(
+        err.response?.data?.message ||
+          (err.response?.status ? `Admin sign-in failed (HTTP ${err.response.status})` : `Network error: ${err.message}`)
+      );
     } finally {
       setAdminLoading(false);
     }

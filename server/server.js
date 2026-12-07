@@ -16,11 +16,31 @@ const analyticsRoutes = require('./routes/analyticsRoutes');
 const app = express();
 const server = http.createServer(app);
 
-const clientOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
+const rawClientUrls = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((u) => u.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+const allowedOrigins = new Set([
+  ...rawClientUrls,
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+]);
+
+function corsOriginCheck(origin, callback) {
+  if (!origin) return callback(null, true);
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  if (allowedOrigins.has(cleanOrigin) || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(cleanOrigin)) {
+    return callback(null, true);
+  }
+  return callback(new Error(`CORS blocked for origin: ${origin}`));
+}
+
 const io = new Server(server, {
   cors: {
-    origin: [clientOrigin, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: corsOriginCheck,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+    credentials: true,
   },
 });
 
@@ -28,11 +48,15 @@ app.set('io', io);
 
 app.use(
   cors({
-    origin: [clientOrigin, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: corsOriginCheck,
     credentials: true,
   })
 );
 app.use(express.json({ limit: '10mb' }));
+
+app.get('/', (req, res) => {
+  res.json({ status: 'ok', service: 'ResQ Emergency Coordination API', health: '/api/health' });
+});
 
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', service: 'ResQ Emergency Coordination API', timestamp: new Date().toISOString() });

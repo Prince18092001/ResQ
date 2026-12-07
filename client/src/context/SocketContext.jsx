@@ -8,7 +8,11 @@ export function SocketProvider({ children }) {
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
-    const url = import.meta.env.VITE_API_URL || window.location.origin;
+    const defaultProdSocket =
+      typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app')
+        ? 'https://resq-dzjf.onrender.com'
+        : window.location.origin;
+    const url = import.meta.env.VITE_API_URL || defaultProdSocket;
     const s = io(url, {
       transports: ['websocket', 'polling'],
     });
